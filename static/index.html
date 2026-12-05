@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Solar-Dashboard</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+  :root { --gruen:#f5a623; --blau:#3b82c4; --rot:#e05252; }
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, Arial, sans-serif; margin: 0; background: #f4f6f8; color: #222; }
+  header { background: #1e2a36; color: #fff; padding: 12px 20px; display: flex;
+           justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+  header h1 { font-size: 1.2rem; margin: 0; }
+  header a { color: #9fc7e8; font-size: 0.9rem; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+           gap: 12px; padding: 16px 20px 0; }
+  .card { background: #fff; border-radius: 10px; padding: 14px 16px;
+          box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+  .card .label { font-size: .8rem; color: #666; }
+  .card .wert { font-size: 1.5rem; font-weight: 600; margin-top: 4px; }
+  .card.pv .wert { color: var(--gruen); }
+  .card.netz .wert { color: var(--blau); }
+  .card.last .wert { color: var(--rot); }
+  .controls { padding: 16px 20px 0; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .controls button { padding: 8px 16px; border: 1px solid #bbb; background: #fff;
+                     border-radius: 6px; cursor: pointer; font-size: .9rem; }
+  .controls button.aktiv { background: #1e2a36; color: #fff; border-color: #1e2a36; }
+  #status { font-size: .85rem; color: #666; margin-left: auto; }
+  .panel { background: #fff; border-radius: 10px; margin: 16px 20px; padding: 16px;
+           box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+  .panel h2 { font-size: 1rem; margin: 0 0 10px; }
+  table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+  th, td { text-align: right; padding: 6px 10px; border-bottom: 1px solid #eee; }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: #666; font-weight: 600; }
+  .fehler { color: #c0392b; font-size: .9rem; padding: 8px 20px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>&#9728; Solar-Dashboard</h1>
+  <div><span id="zeit">-</span> &nbsp; <a href="/api/export.csv">Daten als CSV herunterladen</a></div>
+</header>
+
+<div class="cards">
+  <div class="card pv"><div class="label">PV-Leistung</div><div class="wert" id="k-pv">-</div></div>
+  <div class="card netz"><div class="label">Netzleistung (– = Einspeisung)</div><div class="wert" id="k-netz">-</div></div>
+  <div class="card last"><div class="label">Hausverbrauch</div><div class="wert" id="k-last">-</div></div>
+  <div class="card"><div class="label">Ertrag heute</div><div class="wert" id="k-etag">-</div></div>
+  <div class="card"><div class="label">Ertrag Jahr</div><div class="wert" id="k-ejahr">-</div></div>
+  <div class="card"><div class="label">Gesamt (seit Inbetriebnahme)</div><div class="wert" id="k-etotal">-</div></div>
+</div>
+
+<div class="controls">
+  <button data-range="24h" class="aktiv">Letzte 24 Stunden</button>
+  <button data-range="7d">7 Tage</button>
+  <button data-range="30d">30 Tage</button>
+  <button data-range="all">Gesamte History</button>
+  <span id="status"></span>
+</div>
+<div class="fehler" id="fehler" hidden></div>
+
+<div class="panel">
+  <h2>Leistungsverlauf (Watt)</h2>
+  <canvas id="diagramm" height="110"></canvas>
+</div>
+
+<div class="panel">
+  <h2>Tagesertr&#228;ge</h2>
+  <table id="tagesTabelle">
+    <thead><tr><th>Tag</th><th>Ertrag (kWh)</th><th>Max. PV-Leistung (kW)</th></tr></thead>
+    <tbody></tbody>
+  </table>
+</div>
+
+<script>
+const farben = { pv: '#f5a623', netz: '#3b82c4', last: '#e05252' };
+let aktRange = '24h';
+let diagramm;
+
+function fmtWh(wh) {
+  if (wh == null) return '-';
+  if (wh >= 1e6) return (wh / 1e6).toFixed(2) + ' MWh';
+  if (wh >= 1000) return (wh / 1000).toFixed(2) + ' kWh';
+  return Math.round(wh) + ' Wh';
+}
+function fmtW(w) {
+  if (w == null) return '-';
+  if (Math.abs(w) >= 1000) return (w / 1000).toFixed(2) + ' kW';
+  return Math.round(w) + ' W';
+}
+function fmtZeit(ts) {
+  return new Date(ts * 1000).toLocaleString('de-DE');
+}
+
+async function ladeAktuell() {
+  try {
+    const antwort = await fetch('/api/latest');
+    const daten = await antwort.json();
+    if (!daten.ok) throw new Error(daten.error);
+    const d = daten.latest;
+    document.getElementById('k-pv').textContent = fmtW(d.p_pv);
+    document.getElementById('k-netz').textContent = fmtW(d.p_grid);
+    document.getElementById('k-last').textContent = fmtW(d.p_load);
+    document.getElementById('k-etag').textContent = fmtWh(d.e_day);
+    document.getElementById('k-ejahr').textContent = fmtWh(d.e_year);
+    document.getElementById('k-etotal').textContent = fmtWh(d.e_total);
+    document.getElementById('zeit').textContent = 'Stand: ' + fmtZeit(d.ts);
+    document.getElementById('fehler').hidden = true;
+  } catch (e) {
+    document.getElementById('fehler').hidden = false;
+    document.getElementById('fehler').textContent =
+      'Keine aktuellen Daten: ' + e.message + ' (L&#228;uft die Aufzeichnung? systemctl status fronius-logger)';
+  }
+}
+
+async function ladeVerlauf() {
+  document.getElementById('status').textContent = 'lade \u2026';
+  try {
+    const antwort = await fetch('/api/history?range=' + aktRange);
+    const daten = await antwort.json();
+    if (!daten.ok) throw new Error('Abfrage fehlgeschlagen');
+    const readings = daten.readings;
+    const labels = readings.map(r => new Date(r.ts * 1000));
+    const daten_pv = readings.map(r => r.p_pv);
+    const daten_netz = readings.map(r => r.p_grid);
+    const daten_last = readings.map(r => r.p_load);
+
+    if (diagramm) diagramm.destroy();
+    diagramm = new Chart(document.getElementById('diagramm'), {
+      type: 'line',
+      data: {
+        labels,
+        datasets: [
+          { label: 'PV', data: daten_pv, borderColor: farben.pv, backgroundColor: farben.pv + '33',
+            fill: true, pointRadius: 0, borderWidth: 1.5 },
+          { label: 'Netz', data: daten_netz, borderColor: farben.netz, pointRadius: 0, borderWidth: 1.5 },
+          { label: 'Verbrauch', data: daten_last, borderColor: farben.rot, pointRadius: 0, borderWidth: 1.5 }
+        ]
+      },
+      options: {
+        responsive: true,
+        interaction: { mode: 'index', intersect: false },
+        scales: {
+          x: { ticks: { maxTicksLimit: 10 } },
+          y: { title: { display: true, text: 'Watt' } }
+        }
+      }
+    });
+    document.getElementById('status').textContent = daten.count + ' Messpunkte';
+  } catch (e) {
+    document.getElementById('status').textContent = 'Fehler: ' + e.message;
+  }
+}
+
+async function ladeTage() {
+  try {
+    const antwort = await fetch('/api/days');
+    const daten = await antwort.json();
+    if (!daten.ok) return;
+    const tbody = document.querySelector('#tagesTabelle tbody');
+    tbody.innerHTML = '';
+    for (const tag of daten.days) {
+      const tr = document.createElement('tr');
+      const ertrag = tag.ertrag_wh != null ? (tag.ertrag_wh / 1000).toFixed(2) : '-';
+      const maxP = tag.max_p_pv != null ? (tag.max_p_pv / 1000).toFixed(2) : '-';
+      tr.innerHTML = `<td>${tag.tag}</td><td>${ertrag}</td><td>${maxP}</td>`;
+      tbody.appendChild(tr);
+    }
+  } catch (e) { /* still schweigen */ }
+}
+
+document.querySelectorAll('.controls button').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.controls button').forEach(b => b.classList.remove('aktiv'));
+    btn.classList.add('aktiv');
+    aktRange = btn.dataset.range;
+    ladeVerlauf();
+  });
+});
+
+ladeAktuell();
+ladeVerlauf();
+ladeTage();
+setInterval(ladeAktuell, 30000);
+setInterval(ladeVerlauf, 60000);
+setInterval(ladeTage, 300000);
+</script>
+</body>
+</html>

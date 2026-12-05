@@ -1,0 +1,14 @@
+[Unit]
+Description=Fronius Solar-Datenaufzeichnung
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/opt/fronius-logger/config
+ExecStart=/usr/bin/python3 /opt/fronius-logger/fronius_logger.py
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

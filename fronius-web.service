@@ -1,0 +1,14 @@
+[Unit]
+Description=Fronius Solar-Web-Dashboard
+After=network-online.target fronius-logger.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/opt/fronius-logger/config
+ExecStart=/usr/bin/python3 /opt/fronius-logger/webapp.py
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target
